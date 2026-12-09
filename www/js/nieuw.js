@@ -14,6 +14,36 @@
 (function (root) {
     'use strict';
     var LIJST = [
+        { v: 459, datum: '2026-12-09', items: [
+            { s: 'beter', rol: ['monteur', 'technieker', 'bureel'], hoofdstuk: 'uitklokken', titel: 'Het uur van je scan telt', tekst: 'Scan je de tag om uit te klokken, dan onthoudt de app dat uur. Tik je pas later op Bevestigen, dan klopt je uur toch. Ook als de app intussen even dicht ging.' },
+            { s: 'beter', titel: 'Altijd de nieuwste app', tekst: 'De app werkt altijd met de nieuwste versie. Is er een nieuwe versie, dan wordt de app meteen bijgewerkt. Ben je iets aan het invullen, dan wacht hij tot je klaar bent. Je blijft aangemeld.' }
+        ] },
+        { v: 458, datum: '2026-12-08', items: [
+            { s: 'opgelost', rol: ['bureel'], titel: 'Ook personenwagens bij de voertuigen', tekst: 'Een auto die in Robaws als personenwagen staat, zie je nu ook in Logistiek bij de voertuigen. Ook een privéauto zonder nummerplaat. Je kan er een NFC-tag aan koppelen. Die tag is een klok-tag, net zoals in een camionet.' }
+        ] },
+        { v: 457, datum: '2026-12-08', items: [
+            { s: 'beter', titel: 'Bijwerken zonder opnieuw aan te melden', tekst: 'Na een update moet je niet meer opnieuw aanmelden. De app wordt nu stil bijgewerkt en gooit je er niet meer uit. Is er een nieuwe versie van de hele app, dan krijg je een melding. Tik erop: de app sluit even en gaat vanzelf weer open.' },
+        ] },
+        { v: 456, datum: '2026-12-08', items: [
+            { s: 'beter', titel: 'De app werkt zichzelf bij', tekst: 'Je moet de app niet meer zelf opnieuw installeren. Een nieuwe versie komt vanzelf als de app dicht is. Wil je ze meteen? Ga naar je profiel, App bijwerken, en tik op Controleren. De app sluit dan even en gaat vanzelf weer open.' },
+            { s: 'beter', titel: 'Logistiek staat nu bij Organisatie', tekst: 'Onderaan was het te krap. Logistiek staat nu bovenaan in Organisatie. Tik onderaan op Organisatie en dan op Logistiek.' },
+        ] },
+        { v: 455, datum: '2026-12-07', items: [
+            { s: 'nieuw', titel: 'Parkeren met de P-knop', tekst: 'Op het startscherm staat links onder een grote blauwe P. Tik erop als je moet betalen om te parkeren. De app zoekt zelf de zone en de nummerplaat van je camionet en stuurt zelf de sms naar 4411. De zaak betaalt het parkeren. Met een oudere versie van de app druk je zelf op Verzenden. Kent de app de zone niet, typ dan één keer de code van de automaat of het bord over. Daarna kent de app die code ook voor de rest van de ploeg.' },
+            { s: 'nieuw', titel: 'Parkeren stopt vanzelf', tekst: 'Laat het vinkje Stop bij vertrek aan staan. Rijdt je camionet weg, dan stopt de app het parkeren zelf. Je moet er niet meer aan denken. Dit werkt met de nieuwste versie van de app.' },
+        ] },
+        { v: 452, datum: '2026-12-02', items: [
+            { s: 'beter', rol: ['monteur', 'technieker', 'bureel'], titel: 'Werken op een feestdag', tekst: 'Werk je op een betaalde feestdag, bijvoorbeeld voor de wacht? Dan tellen al die uren als overuren. De feestdag zelf is al betaald. Er wordt niets meer van je overuren afgetrokken om aan 8 uur te komen.' },
+        ] },
+        { v: 451, datum: '2026-12-02', items: [
+            { s: 'beter', rol: ['bureel'], titel: 'Iemand inklokken: waar begon de dag?', tekst: 'Klok je een collega met de hand in, dan vraagt de app waar de dag begon: op het bureau of thuis. Kies het juiste. Dan kloppen de kilometers en het woon-werkverkeer van die dag.' },
+        ] },
+        { v: 449, datum: '2026-11-30', items: [
+            { s: 'beter', rol: ['monteur', 'technieker', 'bureel'], hoofdstuk: 'aanpassing', titel: 'Vragen over je uren: Levi', tekst: 'Een aanpassing van je uren gaat nu naar Levi. Hij kijkt ze na en zet ze recht. Vragen over je uren? Bel Levi.' },
+        ] },
+        { v: 448, datum: '2026-11-10', items: [
+            { s: 'beter', rol: ['monteur', 'technieker'], hoofdstuk: 'uitklokken', titel: 'Uren overnemen: je verstuurt de werkbon zelf', tekst: 'Kies je bij het uitklokken "uren overnemen", dan opent de werkbon met je uren al ingevuld. Kijk alles na, voeg je foto’s toe en verstuur hem zelf. Werkte je op meerdere werven, dan opent na het versturen de volgende werkbon. Na de laatste klok je vanzelf uit, met het uur waarop je de uren overnam.' },
+        ] },
         { v: 447, datum: '2026-11-06', items: [
             { s: 'opgelost', rol: ['bureel'], titel: 'Goedkeurder toevoegen', tekst: 'Een goedkeurder toevoegen aan een factuur gaf een foutmelding met 404. Dat werkt nu weer. Krijg je nog een 404, dan is de aanvraag niet meer open of staat ze niet op jouw naam.' },
         ] },

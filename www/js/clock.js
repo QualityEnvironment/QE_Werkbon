@@ -867,7 +867,11 @@ window.QEClock = {
                     // v422: de overname zet in uitklokCtx.eindTijd de uitkloktijd waarmee de uren naar de
                     // werkbon(nen) gingen; de klok boekt straks met dezelfde tijd (nooit meer of minder uren).
                     // Zolang de vragen (verdelen, voor wie) open staan telt een nieuwe scan niet (_vraagOpen).
-                    const uitklokCtx = {};
+                    const uitklokCtx = { tagId: normalizedTagId };   // v448: dezelfde tag klokt uit na het versturen
+                    // v459 (Levi 9 dec 2026): het uur van de SCAN telt, niet het uur waarop er op Bevestigen getikt wordt
+                    // ("ze vergeten te bevestigen en openen pas uren later"). Onthouden in localStorage, zodat het ook
+                    // een herstart van de app overleeft; annuleren of een blokkade wist het, een geslaagde uitklok ook.
+                    try { uitklokCtx.scanTijd = this._uitklokScanTijd(session, await this._getNow()); } catch (_) {}
                     this._vraagOpen = Date.now();
                     try {
                         if (window.app && typeof app.checkAndHandleOpenWorkordersBeforeClockOut === 'function') {
@@ -881,7 +885,13 @@ window.QEClock = {
                     } finally {
                         this._vraagOpen = 0;
                     }
+                    if (!canProceed && uitklokCtx.doorverwezen) {
+                        // v448: de werkbon met de overgenomen uren staat open; uitklokken volgt na het versturen
+                        console.log('[Clock] Uitklokken wacht op het versturen van de werkbon(nen)');
+                        return;
+                    }
                     if (!canProceed) {
+                        this._uitklokScanWis();
                         console.log('[Clock] Uitklokken geblokkeerd — openstaande werkbon(s)');
                         scanResult = {
                             ok: false,
@@ -901,6 +911,7 @@ window.QEClock = {
                     try {
                         gpsUit = await this._gpsVerplicht('uitklokken');
                     } catch (e) {
+                        this._uitklokScanWis();
                         scanResult = { ok: false, message: e.gebruikerstekst || 'Locatie niet beschikbaar', refresh: false };
                         return;   // de finally van de scan-flow haalt de loader weg
                     }
@@ -929,18 +940,24 @@ window.QEClock = {
                         }
                     }
                     if (!kmConfirmed) {
+                        this._uitklokScanWis();
                         console.log('[Clock] Uitklokken geannuleerd via km-formulier');
                         if (window.app && app.toast) app.toast('Niet uitgeklokt — je blijft ingeklokt');
                         return;
                     }
 
                     showLoad();
-                    scanResult = await this._clockOut(session, tag, { gps: gpsUit, opmerking: uitklokOpmerking, extraRegels: uitklokRegels, eindTijd: uitklokCtx.eindTijd || null, voertuig: uitklokVoertuig });
+                    scanResult = await this._clockOut(session, tag, { gps: gpsUit, opmerking: uitklokOpmerking, extraRegels: uitklokRegels, eindTijd: uitklokCtx.eindTijd || uitklokCtx.scanTijd || null, voertuig: uitklokVoertuig });
+                    if (scanResult && scanResult.ok) this._uitklokScanWis();
                     // v394: uitklok gelukt = de opmerking staat in Robaws → klad weg.
                     // Mislukt? Dan blijft het klad staan en is het bij de volgende
                     // scan meteen weer ingevuld.
                     if (scanResult && scanResult.ok && window.app && typeof app._uitklokOpmWis === 'function') {
                         try { app._uitklokOpmWis(session.workOrderId, session.employeeId); } catch (_) {}
+                    }
+                    // v448: uitgeklokt = niets meer te versturen na "uren overnemen"
+                    if (scanResult && scanResult.ok && window.app && typeof app._uitklokWachtWis === 'function') {
+                        try { app._uitklokWachtWis(); } catch (_) {}
                     }
                     return;
                 }
@@ -1288,6 +1305,44 @@ window.QEClock = {
      *  het startuur. Vóór 06:00 is het bureau nog dicht (vroeger beginnen):
      *  dan blijft het een camionet-inklok. Zonder locatie = camionet.
      *  Zelfde bureaupunt en straal als de Worker (uren-maand, inklokUit). */
+    // v452 (beslissing Levi 2 dec 2026: "feestdagen zijn altijd overuren"): op een betaalde feestdag is de dag al betaald.
+    // Wat er gewerkt wordt (de wacht, dringend werk) = alles overuren, geen 8u-aanvulling. Feestdag = Belgische wettelijke
+    // feestdag op een weekdag, of de werknemer heeft die dag de registratie "Betaalde feestdag" (vervangdag).
+    // Zelfde regel als urenIsFeestdag in de Worker en uren.html — wijzig je ze, dan alle drie.
+    isWettelijkeFeestdag(dateStr) {
+        const d = new Date(String(dateStr || '') + 'T12:00:00Z');
+        if (isNaN(d.getTime())) return false;
+        const j = d.getUTCFullYear(), a = j % 19, b = Math.floor(j / 100), c = j % 100, dd = Math.floor(b / 4), e = b % 4;
+        const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - dd - g + 15) % 30;
+        const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+        const P = Date.UTC(j, Math.floor((h + l - 7 * m + 114) / 31) - 1, ((h + l - 7 * m + 114) % 31) + 1);
+        const pl = (n) => new Date(P + n * 86400000).toISOString().slice(0, 10);
+        return ['01-01', '05-01', '07-21', '08-15', '11-01', '11-11', '12-25'].map((x) => j + '-' + x)
+            .concat([pl(1), pl(39), pl(50)]).indexOf(String(dateStr).slice(0, 10)) >= 0;
+    },
+    /** Feestdag voor deze gebruiker op die (week)dag? Wettelijk, of een registratie "Betaalde feestdag" van hem in Robaws.
+     *  Lukt het opzoeken niet, dan telt alleen de wettelijke lijst (het bureel ziet het daarna in het uren-scherm). */
+    async isFeestdag(dateStr, userId) {
+        const d = String(dateStr || '').slice(0, 10);
+        const wd = new Date(d + 'T12:00:00').getDay();
+        if (wd === 0 || wd === 6) return false;   // weekend heeft zijn eigen regel
+        if (this.isWettelijkeFeestdag(d)) return true;
+        if (!userId) return false;
+        try {
+            for (let off = 0; off < 300; off += 100) {
+                const r = await RobawsAPI.get('work-orders?limit=100&offset=' + off + '&fromDate=' + d + '&toDate=' + d, { bypassCache: true });
+                const items = (r && r.code === 200 && r.data && (r.data.items || r.data)) || [];
+                for (const w of (Array.isArray(items) ? items : [])) {
+                    if (String(w.assignedUserId || '') !== String(userId) || String(w.date || '').slice(0, 10) !== d) continue;
+                    const t = w.extraFields && w.extraFields.Tijd;
+                    const tijd = t ? String(t.stringValue != null ? t.stringValue : (t.value != null ? t.value : '')) : '';
+                    if (/feest/i.test(tijd)) return true;
+                }
+                if (!Array.isArray(items) || items.length < 100) break;
+            }
+        } catch (_) {}
+        return false;
+    },
     BUREAU_GPS: { lat: 51.2455339, lng: 4.4668473 },   // Deuzeldlaan 36, Schoten
     BUREAU_STRAAL_KM: 0.5,
     BUREAU_OPEN_MIN: 6 * 60,                           // 06:00
@@ -1651,6 +1706,21 @@ window.QEClock = {
         return Object.assign({}, et, { endTimeRaw: endTimeRaw, pauze: pauze, pauzeBron: bron, netMin: netMin });
     },
 
+    /** v459: het uur van de uitklok-scan ('HH:MM'). Staat er al een onthouden scan van DEZE sessie (zelfde dag, werkbon
+     *  en startuur; bv. de app herstartte terwijl het kilometerscherm openstond), dan telt die eerste scan. */
+    _uitklokScanTijd(session, nu) {
+        const sleutel = 'qe_uitklok_scan';
+        const id = [session.dateStr || session.date || '', session.workOrderId || '', session.startTime || ''].join('|');
+        try {
+            const oud = JSON.parse(localStorage.getItem(sleutel) || 'null');
+            if (oud && oud.id === id && /^\d{1,2}:\d{2}$/.test(String(oud.tijd || '')) && Date.now() - (Number(oud.op) || 0) < 20 * 3600000) return String(oud.tijd);
+        } catch (_) {}
+        const tijd = this._localTime(nu);
+        try { localStorage.setItem(sleutel, JSON.stringify({ id: id, tijd: tijd, op: Date.now() })); } catch (_) {}
+        return tijd;
+    },
+    _uitklokScanWis() { try { localStorage.removeItem('qe_uitklok_scan'); } catch (_) {} },
+
     async _clockOut(session, tag, opts) {
         const opts2 = opts || {};
         const now = await this._getNow();
@@ -1664,6 +1734,11 @@ window.QEClock = {
         const ruleDateStr = session.date || this._localDate();
         const ruleDay = new Date(String(ruleDateStr) + 'T12:00:00').getDay();
         const isWeekendOut = (ruleDay === 0 || ruleDay === 6);
+        // v452: betaalde feestdag = alles overuren, geen aanvulling (zoals het weekend, maar uursoort overuren)
+        let isFeestOut = false;
+        if (!isWeekendOut) {
+            try { const u = RobawsAPI.getLoggedInUser(); isFeestOut = await this.isFeestdag(ruleDateStr, u && u.robawsUserId); } catch (_) {}
+        }
 
         if (!session.workOrderId) {
             return {
@@ -1961,7 +2036,12 @@ window.QEClock = {
                 postedBlocks++;
             };
 
-            if (isWeekendOut) {
+            if (isFeestOut) {
+                // v452: betaalde feestdag — de dag is al betaald, alle uren zijn overuren (geen split, geen aanvulling)
+                await postBlockIfMissing('feestdag-overuren', entryStartMin, entryEndMin, pauseMinutes, HT_OVERUREN);
+                console.log('[Clock] feestdag: volledig blok als overuren (' + klantHours.toFixed(2) + 'u)');
+                uitklokNote += '\n(feestdag: alle uren als overuren)';
+            } else if (isWeekendOut) {
                 // v215 (bevestigde regel): za/zo zijn geen vaste werkdagen —
                 // ALLE klant-uren zijn overuren. addWorkHoursTimeEntry zet er
                 // via de weekend-adjust automatisch de za/zo-variant op.
@@ -2015,6 +2095,7 @@ window.QEClock = {
                 let targetPhantom = Math.max(0, 8 - dayKlantHours - exAfwUren);
                 let skipReason = '';
                 if (isWeekendOut) { targetPhantom = 0; skipReason = 'weekend'; }
+                else if (isFeestOut) { targetPhantom = 0; skipReason = 'feestdag'; }
                 else if (dayKlantHours < 1) { targetPhantom = 0; skipReason = 'korte dag (<1u)'; }
                 // v421: het bureel koos "niet aanvullen" voor deze dag (regel in de opmerking)
                 if (targetPhantom > 0 && (await this._restKeuzeVanBon(session.workOrderId)) === 'geen') {
@@ -3430,7 +3511,7 @@ window.QEClock = {
         const g = await this._gpsVerplicht(fase);   // gooit bij geen locatie
         return g.tekst;
     },
-    async manualClockIn(att, timeHHMM, byName) {
+    async manualClockIn(att, timeHHMM, byName, begin) {
         if (!att || !att.userId) return { ok: false, message: 'Geen Robaws-gebruikers-id voor ' + ((att && att.name) || '?') };
         let gpsZelf = null;   // v384: eigen inklok → locatie verplicht + geregistreerd
         try { gpsZelf = await this._gpsAlsIkHetZelfBen(att, 'jezelf inklokken'); }
@@ -3463,7 +3544,9 @@ window.QEClock = {
                 dateStr: this._localDate(),
                 ingeklokt: timeHHMM,
                 tijdLabel,
-                opmerking: 'klok-in: Manueel door ' + (byName || 'bureel') + ' — '
+                // v451 (keuze Levi 2 dec 2026): "(begin op het bureau)" / "(begin thuis)" = voor de kilometers van de nachtronde (Worker)
+                opmerking: 'klok-in: Manueel door ' + (byName || 'bureel')
+                    + (begin === 'bureau' ? ' (begin op het bureau)' : begin === 'thuis' ? ' (begin thuis)' : '') + ' — '
                     + (gpsZelf ? gpsZelf + ' — ' : '') + timeHHMM,
             });
             // v327: leesverificatie — bestaat de werkbon écht met Ingeklokt?
@@ -3671,6 +3754,9 @@ window.QEClock = {
         const dateStr = this._localDate();
         const day = new Date(dateStr + 'T12:00:00').getDay();
         const isWeekend = (day === 0 || day === 6);
+        // v452: betaalde feestdag = alles overuren, geen aanvulling
+        let isFeest = false;
+        if (!isWeekend) { try { isFeest = await this.isFeestdag(dateStr, att.userId); } catch (_) {} }
 
         try {
             // v324: idempotent boeken — een blok met dezelfde starttijd staat
@@ -3687,8 +3773,8 @@ window.QEClock = {
                 });
                 if (r.code !== 200 && r.code !== 201) throw new Error(naam + ' POST ' + r.code);
             };
-            if (isWeekend) {
-                // v215-regel: weekend = alles overuren (za/zo-variant via adjust)
+            if (isWeekend || isFeest) {
+                // v215-regel: weekend = alles overuren (za/zo-variant via adjust); v452: feestdag ook (gewone overuren)
                 await boekBlok(entryStartMin, entryEndMin, pauseMinutes, HT_O, 'overuren');
             } else if (dayKlant > 8.004) {
                 // v257: split op DAG-totaal (zoals _clockOut v251) — het
@@ -3709,7 +3795,7 @@ window.QEClock = {
             // weekend/<1u dag-totaal = geen aanvulling.
             // v421: ziek/verlof voor de rest van de dag telt mee; "niet aanvullen" van het bureel = geen aanvulling
             let target = Math.max(0, 8 - dayKlant - afwUren);
-            if (isWeekend || dayKlant < 1) target = 0;
+            if (isWeekend || isFeest || dayKlant < 1) target = 0;
             if (target > 0 && RobawsAPI.leesRestKeuze(wo.remark) === 'geen') target = 0;
             target = Math.round(target * 100) / 100;
             const fouten = await this._reconcileAanvulling({

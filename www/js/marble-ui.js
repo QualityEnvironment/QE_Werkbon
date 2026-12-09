@@ -50,7 +50,7 @@
         screenUrenAnalyse: { sub: 'Alle werknemers', title: 'Uren-analyse' },
         screenAfwezigheid: { sub: 'Alleen bureel — weekends worden overgeslagen', title: 'Afwezigheid melden' },
         screenAanvragen:   { sub: 'Materiaal · Materieel · Budget · Verlof', title: 'Aanvragen' },
-        screenOrganisatie: { sub: 'Aanvragen · Projecten', title: 'Organisatie' },
+        screenOrganisatie: { sub: 'Logistiek · Aanvragen · Projecten', title: 'Organisatie' },
         screenProjecten:   { sub: 'Alle projecten — tik om dagen in te plannen', title: 'Projecten' },
         screenToestel:     { sub: 'Toestemmingen en toestelfuncties', title: 'Toestel' },
         screenRecap:       { sub: 'Terugblik per maand', title: 'Maandrecap' },
@@ -247,7 +247,7 @@
             ['Maandoverzicht', 'De cijfers bovenaan tellen je maand op; met de pijltjes blader je naar vorige maanden. Je komt hier via de knop op het Klok-scherm.', '#mbUrenStats'],
             ['Regelboek', 'Welke uren tellen en welke niet: de rit naar de werf, vroeger beginnen, vroeger klaar en laden en lossen. Tik de kaart om alle regels te lezen.', '#urenRegelboekKaart'],
             ['Dagdetail', 'Elke rij is een dag met het type uren. Ziekte of verlof staat er ook tussen.'],
-            ['Aanpassing vragen', 'Klopt iets niet? Tik op de dag en kies een reden ("Vergeten in te klokken", "Verkeerd tijdstip", …) — je aanvraag gaat als taak naar Vince.']
+            ['Aanpassing vragen', 'Klopt iets niet? Tik op de dag en kies een reden ("Vergeten in te klokken", "Verkeerd tijdstip", …) — je aanvraag gaat als taak naar Levi.']
         ] },
         /* v399: regelboek uren (alleen tekst) */
         screenRegelboek: { name: 'REGELBOEK', steps: [
@@ -268,7 +268,7 @@
             ['Goedkeuren (bureel)', 'Bureel ziet bovenaan een Goedkeuren-kaart met een teller: verlof, facturen en materieel die op een beslissing wachten.', '#aanvraagGoedkeurenCard']
         ] },
         screenOrganisatie: { name: 'ORGANISATIE', steps: [
-            ['Compartimenten', 'Organisatie bundelt alles wat geen klokken of werkbon is: je aanvragen, en voor bureel ook de projecten.'],
+            ['Compartimenten', 'Organisatie bundelt alles wat geen klokken of werkbon is: Logistiek, je aanvragen, en voor bureel ook de projecten.'],
             ['Aanvragen', 'Materiaal, materieel, budget en verlof — plus de Goedkeuren-kaart met de teller van wat op jou wacht.'],
             ['Projecten', 'Zoek tussen alle projecten en maak onderweg dagplanningen voor de monteurs.'],
             ['Meldingen', 'Mag jij meldingen sturen, dan staat hier ook Meldingen: een bericht dat je collega\'s meteen zien als ze de app openen.']
@@ -343,7 +343,7 @@
         screenProfile: { name: 'PROFIEL', steps: [
             ['Instellingen', 'Standaard terminal, je actieve rol en je PIN — tik op de groep om ze open te klappen.', '#pgHeadInstel'],
             ['Toegankelijkheid', 'Tekst en knoppen groter, vetgedrukt, hoog contrast, minder beweging en kleurenblind-modus — allemaal hier, en meteen actief.', '#pgHeadToegank'],
-            ['Werknemers', 'Beheer, afwezigheid melden en (voor Levi & Vince) de uren-analyse.', '#pgHeadWerkn'],
+            ['Werknemers', 'Beheer, afwezigheid melden en (voor Levi) de uren-analyse.', '#pgHeadWerkn'],
             ['App bijwerken', 'Controleer op updates; bureel ziet hier ook het API-tegoed van vandaag. Uitloggen staat helemaal onderaan.', '#pgHeadApp']
         ] },
         screenAdmin: { name: 'BEHEER', steps: [
@@ -363,7 +363,7 @@
         ] },
         screenUrenAnalyse: { name: 'UREN-ANALYSE', steps: [
             ['Maandmatrix', 'Per werknemer: werkuren, overuren, kilometers en afwezigheden — rechtstreeks uit de klok-registraties.', '#uaContent'],
-            ['Excel-export', 'Onderaan twee knoppen: Excel op dit toestel, of "Naar Robaws (PC)" — dan staat het bestand meteen als document op je werknemersfiche, klaar om op de computer te openen. Alleen Levi & Vince zien dit scherm.', '#uaActions']
+            ['Excel-export', 'Onderaan twee knoppen: Excel op dit toestel, of "Naar Robaws (PC)" — dan staat het bestand meteen als document op je werknemersfiche, klaar om op de computer te openen. Alleen Levi ziet dit scherm.', '#uaActions']
         ] }
     };
     var TOUR_BASE = ['screenPlanning', 'screenClock', 'screenDagoverzicht', 'screenUitgevoerd', 'screenAanvragen', 'screenProfile'];
@@ -387,8 +387,8 @@
                 list.push('screenProjecten');
             }
         } catch (e) { /* rondleiding mag nooit crashen op een rol-check */ }
-        /* v395: Logistiek zit in de rondleiding voor wie de tab heeft */
-        var navLog = document.getElementById('navLogistiek');
+        /* v395: Logistiek zit in de rondleiding voor wie ze ziet (v456: kaart bovenaan Organisatie) */
+        var navLog = document.getElementById('orgKaartLogistiek');
         if (navLog && navLog.style.display !== 'none') {
             var ui = list.indexOf('screenUitgevoerd');
             list.splice(ui >= 0 ? ui + 1 : list.length, 0, 'screenLogistiek');

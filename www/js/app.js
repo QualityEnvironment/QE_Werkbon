@@ -142,6 +142,8 @@ const app = {
     // INITIALIZATION
     // ========================================
     async init() {
+        // v458: een te oude APK start de app niet (scherm "Nieuwe versie nodig" = js/apk-verplicht.js, keuze Levi 9 dec 2026)
+        if (window.QEApkVerplicht && QEApkVerplicht.geblokkeerd()) { window.__qeApkInitGestopt = true; return; }
         // Toegankelijkheid vroeg toepassen — ook op het login-scherm (v280).
         try { this._migrateA11y(); this._applyA11y(); } catch (_e) {}
         this._installPullRefreshGuard();
@@ -280,26 +282,16 @@ const app = {
             try { localStorage.removeItem('qe_pending_payments'); } catch (e) {}
             localStorage.setItem('qe_pending_cleanup_v2', '1');
         }
-        // v79: Force logout bij OTA update — versie-detectie in JS zelf.
-        // Dit werkt onafhankelijk van MainActivity.java (zodat ook v78-gebruikers
-        // die de OTA naar v79 ontvangen direct uitgelogd worden, zonder APK-rebuild).
-        // We vergelijken de huidige versie met de laatst gezien versie in localStorage.
-        // Mismatch → qe_user wissen vóór de auth-check, zodat showLogin() opkomt.
+        // v79 meldde iedereen af bij elke nieuwe versie. v457 (vraag Levi 8 dec 2026: "uit de app gesmeten en opnieuw
+        // inloggen"): NIET meer. Je blijft aangemeld; de rechten komen bij het opstarten toch vers van de Worker
+        // (RobawsAPI.verversAppRechten). Alleen de versie onthouden voor "Wat is er nieuw?".
         try {
             const verRes = await fetch('version.json?_=' + Date.now());
             const verJson = await verRes.json();
             const currentVer = String(verJson.version || '');
             const lastVer = localStorage.getItem('qe_last_seen_version');
-            const hasUser = !!localStorage.getItem('qe_user');
-            if (currentVer && hasUser && (lastVer == null || lastVer !== currentVer)) {
-                console.log('[App] OTA update gedetecteerd (v' + lastVer + ' → v' + currentVer + ') — forced logout');
-                try { localStorage.removeItem('qe_user'); } catch(_) {}
-                // v205: ook de test-rol-override wissen. Die bleef voorheen
-                // staan na een forced logout — wie daarna inlogde erfde de
-                // rol van de vorige gebruiker (bv. technieker vast in
-                // monteur-modus). woData e.d. blijven BEWUST staan zodat
-                // dezelfde gebruiker na de update kan verderwerken.
-                try { localStorage.removeItem('qe_active_role_override'); } catch(_) {}
+            if (currentVer && lastVer && lastVer !== currentVer) {
+                console.log('[App] nieuwe versie (v' + lastVer + ' → v' + currentVer + ') — je blijft aangemeld');
             }
             // v428: de versie van vóór de update onthouden: "Wat is er nieuw?" toont wat er sindsdien veranderde aan wie
             // op dit toestel nog niets zag (qe_nieuw_gezien_<fiche> bestaat dan nog niet)
@@ -925,7 +917,7 @@ const app = {
     },
 
     // ================= v247: UREN-ANALYSE (bureel: Levi & Vince) =================
-    UREN_ANALYSE_WHITELIST: ['levi@qe.be', 'vince@qe.be'],
+    UREN_ANALYSE_WHITELIST: ['levi@qe.be'],  // v449: Vince eruit (nu monteur, Levi nam zijn taken over 30 nov 2026)
     _uaState: null,
 
     /** Enkel geselecteerd bureel mag de uren-analyse zien/gebruiken. */
@@ -1163,6 +1155,31 @@ const app = {
         setStatus('Controleren op updates...');
 
         try {
+            // 0. (v456 + APK 1.253) Eerst de app zelf: staat er een nieuwere APK klaar, dan meteen installeren.
+            //    De app sluit even en gaat vanzelf weer open (ApkBijwerker). De nieuwe APK brengt de www mee.
+            //    Geen nieuwe APK, niet aangemeld of geen verbinding: gewoon verder met de www zoals vroeger.
+            if (window.QENative && QENative.versie() >= 9) {
+                const z = await QENative.apkUpdateZoek();
+                if (z && z.ok && z.nieuw > 0) {
+                    setStatus('Nieuwe versie van de app gevonden (' + (z.naam || z.nieuw) + '). Downloaden...', 'var(--qe-green)');
+                    if (btn) btn.textContent = 'Bijwerken...';
+                    const r = await QENative.apkUpdateNu();
+                    if (r && r.ok) {
+                        setStatus('Installeren... De app sluit even en gaat daarna vanzelf weer open. Gaat ze niet open? Tik op de melding of open de app opnieuw.', 'var(--qe-green)');
+                        setTimeout(() => {
+                            setStatus('Het installeren duurt lang. Sluit de app en open ze opnieuw.', '#c62828');
+                            reEnable();
+                        }, 90000);
+                        return;  // knop uit laten tot de app herstart
+                    }
+                    setStatus((r && r.fout === 'parkeren')
+                        ? 'Er loopt nog een parkeersessie. Stop eerst het parkeren en probeer dan opnieuw.'
+                        : 'De nieuwe versie installeren lukte nu niet. Ze komt later vanzelf, als de app dicht is.', '#c62828');
+                    reEnable();
+                    return;
+                }
+            }
+
             // 1. Lokale versie (van de draaiende www)
             let localVer = 0;
             try {
@@ -1184,7 +1201,10 @@ const app = {
             // 3. Vergelijken + eerlijke feedback
             if (remoteVer > localVer) {
                 if (window.QEBridge && QEBridge.checkForUpdate) {
-                    setStatus('Update v' + remoteVer + ' gevonden — downloaden... De app herstart zo dadelijk vanzelf.', 'var(--qe-green)');
+                    // v457 + APK 1.255 (brug 10): de app herlaadt zich, zonder afsluiten en zonder afmelden
+                    const stil = !!(window.QENative && QENative.versie() >= 10);
+                    setStatus(stil ? 'Update v' + remoteVer + ' gevonden. Downloaden... De app laadt zo dadelijk opnieuw. Je blijft aangemeld.'
+                                   : 'Update v' + remoteVer + ' gevonden — downloaden... De app herstart zo dadelijk vanzelf.', 'var(--qe-green)');
                     QEBridge.checkForUpdate();
                     // Vangnet: als de app na 60 s nog leeft, is de native
                     // install blijven hangen — zeg dat eerlijk.
@@ -1463,7 +1483,13 @@ const app = {
     //    gingen; de klok boekt daarna met dezelfde tijd (werkbonnen = klok, nooit meer of minder).
     //  - v423: een dagplanning waarvoor een collega jouw uren al op zijn werkbon zette, is niet meer open (de werkbonnen
     //    worden hier LIVE gelezen). Wie al uren op een werkbon van een dagplanning heeft, krijgt ze er niet nog eens.
+    //  - v448 (vraag Levi 10 nov 2026, keuze 1B + 2A): "uren overnemen" verstuurt NIETS meer vanzelf. De uren komen op de
+    //    werkbon(nen), de werkbon opent en de monteur loopt zelf alle schermen door en verstuurt. Hij is pas uitgeklokt als
+    //    alles verstuurd is; de uitkloktijd blijft het moment van "uren overnemen" (ctx.eindTijd, bewaard in
+    //    qe_uitklok_wacht). Meerdere werkbonnen: na het versturen opent de volgende. Na de laatste klokt de app vanzelf uit
+    //    (QEClock.onNfcScan met dezelfde tag). ctx.doorverwezen = geen melding "niet uitgeklokt" van de klok.
     async checkAndHandleOpenWorkordersBeforeClockOut(session, ctx) {
+        if (!ctx) ctx = {};
         if (!this.currentUser) return true; // safety: geen user → laat door
 
         // v259 (op vraag van Levi): BUREEL klokt altijd vrij uit — geen
@@ -1505,6 +1531,27 @@ const app = {
             return true;
         }
 
+        // v448: de uren werden al overgenomen (zelfde klokdag). Staat er nog een van die werkbonnen open: eerst die
+        // versturen (nooit opnieuw vragen of verdelen: dan stonden de uren dubbel). Alles verstuurd: uitklokken met de
+        // uitkloktijd van toen, ook als er dagplanningen met 0 u open blijven (zo gekozen bij het verdelen).
+        const wacht = this._uitklokWachtLees(session);
+        if (wacht) {
+            const openIds = new Set(openItems.map((w) => String(w.id)));
+            const rest = wacht.queue.filter((id) => openIds.has(String(id)));
+            hideLoad();
+            if (!rest.length) {
+                if (wacht.eindTijd) ctx.eindTijd = wacht.eindTijd;
+                return true;
+            }
+            const wo = openItems.find((w) => String(w.id) === String(rest[0]));
+            await this._showMessageModal('Eerst je werkbon versturen',
+                (rest.length > 1 ? 'Je uren staan klaar op ' + rest.length + ' werkbonnen.' : 'Je uren staan klaar op je werkbon.') +
+                ' Kijk alles na en verstuur hem. Daarna klok je vanzelf uit.');
+            await this._naarWerkbonNaOvername(wo);
+            ctx.doorverwezen = true;
+            return false;
+        }
+
         if (openItems.length === 0) { hideLoad(); return true; }
 
         const isMonteur = this.isMonteur();
@@ -1542,43 +1589,98 @@ const app = {
         // Werknemer-aanvink
         // v423: wie al uren op een werkbon van deze dagplanning heeft (een collega vulde hem al in), staat er met een
         // opmerking en kan je niet aanvinken — anders staan zijn uren dubbel
-        // v430: vraagt deze dagplanning foto's en staan er nog geen? Dan nog niet uitklokken: eerst de foto's.
-        if (!(await this._fotoControle(wo, 'Je werkbon wordt bij het uitklokken verstuurd, maar het bureel vraagt foto\u2019s van je werk.'))) return false;
+        // v448: de foto's ("Foto's verplicht") vraagt het versturen zelf; de monteur loopt nu alle schermen door.
         const employees = await this._showEmployeeCheckList(wo, this._alIngevuldOpties([wo]));
         if (!employees || employees.length === 0) {
             // Gebruiker heeft geannuleerd of geen werknemers → niet uitklokken
             return false;
         }
 
-        // Vul uren in op de werkbon's woData
+        // Vul uren in op de werkbon's woData (zet ctx.eindTijd = de uitkloktijd)
         await this._fillKlokurenForMonteur(wo, employees, session, ctx);
 
-        // Set currentWO + automatische uurcode (monteurProject)
-        this.currentWO = wo;
-        this.selectedUurcode = {
-            id: RobawsAPI.WERKUUR_ARTICLE_IDS.monteurProject,
-            name: 'Werkuur monteur - Project',
-            salePrice: 65,
-        };
+        // v448: niet meer vanzelf versturen. De werkbon opent met de uren; uitklokken pas na het versturen.
+        this._uitklokWachtZet(session, ctx, [wo]);
+        await this._showMessageModal('Kijk je werkbon na',
+            'Je uren staan op de werkbon' + (ctx.eindTijd ? ' (tot ' + ctx.eindTijd + ')' : '') + '. ' +
+            'Loop alles na en verstuur hem zelf. Daarna klok je vanzelf uit.');
+        await this._naarWerkbonNaOvername(wo);
+        ctx.doorverwezen = true;
+        return false;
+    },
 
-        // Auto-submit. executeMonteurSubmitFlow navigeert intern naar planning;
-        // dat is OK — daarna mag uitklokken alsnog doorgaan.
+    // ── v448: "uren overnemen" bij het uitklokken = de werkbon openen met de uren, uitklokken na het versturen ──
+    _UITKLOK_WACHT: 'qe_uitklok_wacht',
+    /** Wat er na "uren overnemen" nog verstuurd moet worden. Met een sessie: alleen als het dezelfde klokdag is
+     *  (klok-werkbon + werknemer), anders null (een oude dag telt nooit). */
+    _uitklokWachtLees(session) {
         try {
-            // v251: de werkbon-datum moet VANDAAG zijn — executeMonteurSubmitFlow
-            // gebruikt this.currentDate en die kon nog op de 'vorige werkdag'-
-            // chip staan, waardoor de uren op de verkeerde dag geboekt werden.
-            this.currentDate = new Date();
-            await this.executeMonteurSubmitFlow();
-        } catch(e) {
-            console.warn('[ClockOut-check] monteur auto-submit faalde:', e && e.message);
-            await this._showMessageModal(
-                'Werkbon niet verzonden',
-                'De werkbon kon niet automatisch verstuurd worden. ' +
-                'Vul hem manueel af voor je uitklokt.'
-            );
-            return false;
+            const w = JSON.parse(localStorage.getItem(this._UITKLOK_WACHT) || 'null');
+            if (!w || !Array.isArray(w.queue)) return null;
+            if (session && (String(w.klokWo) !== String(session.workOrderId || '') || String(w.emp) !== String(session.employeeId || ''))) return null;
+            return w;
+        } catch (_) { return null; }
+    },
+    _uitklokWachtZet(session, ctx, wos) {
+        const w = {
+            klokWo: String((session && session.workOrderId) || ''),
+            emp: String((session && session.employeeId) || ''),
+            eindTijd: (ctx && ctx.eindTijd) || null,
+            tagId: (ctx && ctx.tagId) || null,
+            queue: wos.map((x) => String(x.id)),
+            items: wos.map((x) => { try { return JSON.parse(JSON.stringify(x)); } catch (_) { return { id: x.id }; } }),
+            t: Date.now(),
+        };
+        this._uitklokWachtBewaar(w);
+        return w;
+    },
+    _uitklokWachtBewaar(w) { try { localStorage.setItem(this._UITKLOK_WACHT, JSON.stringify(w)); } catch (_) {} },
+    _uitklokWachtWis() { try { localStorage.removeItem(this._UITKLOK_WACHT); } catch (_) {} },
+    /** De werkbon openen (op vandaag, v251) met de overgenomen uren. */
+    async _naarWerkbonNaOvername(wo) {
+        if (!wo) return;
+        this.currentDate = new Date();
+        if (!(this.workorders || []).some((x) => String(x.id) === String(wo.id))) this.workorders = (this.workorders || []).concat([wo]);
+        try { await this.openWorkorder(wo.id); } catch (e) { console.warn('[Uitklok] werkbon openen faalde:', e && e.message); }
+        // Zelfde uurcode als de overname altijd gebruikte (Werkuur monteur - Project); staat ze niet in de lijst of laadt
+        // de lijst niet, dan toch die (vroeger zette de overname hem ook zo). De monteur kan ze in het tabblad Uren wijzigen.
+        const mp = RobawsAPI.WERKUUR_ARTICLE_IDS.monteurProject;
+        try { await this.loadHourTypes(); } catch (_) {}
+        const inLijst = (this.hourTypes || []).find((ht) => String(ht.id) === String(mp));
+        if (inLijst) {
+            this.selectedUurcode = inLijst;
+            const sel = document.getElementById('urcodeSelect');
+            if (sel) sel.value = String(mp);
+        } else if (!this.selectedUurcode) {
+            this.selectedUurcode = { id: mp, name: 'Werkuur monteur - Project', salePrice: 65 };
         }
-        return true; // OK om uit te klokken
+    },
+    /** Na een gelukte verzending (executeMonteurSubmitFlow): hoorde die werkbon bij "uren overnemen", dan de volgende
+     *  openen of, na de laatste, uitklokken met dezelfde tag (de uitkloktijd van toen komt uit de check). */
+    async _naVerstuurUitklok(wo) {
+        const w = this._uitklokWachtLees(null);
+        if (!w || !wo || !w.queue.some((id) => String(id) === String(wo.id))) return;
+        w.queue = w.queue.filter((id) => String(id) !== String(wo.id));
+        this._uitklokWachtBewaar(w);
+        const verstuurd = new Set((this.submittedWOs || []).map(String));
+        const volgendeId = w.queue.find((id) => !verstuurd.has(String(id)));
+        if (volgendeId != null) {
+            const volgende = (this.workorders || []).find((x) => String(x.id) === String(volgendeId)) ||
+                (w.items || []).find((x) => String(x.id) === String(volgendeId));
+            if (volgende) {
+                const naam = (volgende.client && volgende.client.name) || volgende.summary || 'de volgende werkbon';
+                await this._showMessageModal('Nog een werkbon',
+                    'Je uren staan ook op ' + naam + '. Kijk alles na en verstuur hem. Daarna klok je vanzelf uit.');
+                await this._naarWerkbonNaOvername(volgende);
+                return;
+            }
+        }
+        if (w.tagId && window.QEClock && typeof QEClock.onNfcScan === 'function') {
+            this.toast('Alles verstuurd. Nu uitklokken.');
+            await QEClock.onNfcScan(w.tagId);
+        } else {
+            this.toast('Alles verstuurd. Scan je tag om uit te klokken.');
+        }
     },
 
     /** Vul uren-blokken in op woData voor elke aangevinkte werknemer.
@@ -1626,7 +1728,9 @@ const app = {
                 now = await QEClock._getNow();
             }
         } catch (_) { /* fallback: toesteltijd */ }
-        const endTimeRaw = String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
+        // v459: het uur van de scan (ctx.scanTijd), niet het uur van de klik op Bevestigen
+        const endTimeRaw = (ctx && /^\d{1,2}:\d{2}$/.test(String(ctx.scanTijd || ''))) ? String(ctx.scanTijd)
+            : String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
 
         // v381 (melding Levi): DEZELFDE grenzen als de klok — incl. de
         // bureau-startuurcorrectie (inklok 06:30 in de bureau → de klok boekt
@@ -1836,7 +1940,9 @@ const app = {
         try {
             if (window.QEClock && typeof QEClock._getNow === 'function') now = await QEClock._getNow();
         } catch (_) { /* terugval: toesteltijd */ }
-        const endTimeRaw = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+        // v459: het uur van de scan (ctx.scanTijd), niet het uur van de klik
+        const endTimeRaw = (ctx && /^\d{1,2}:\d{2}$/.test(String(ctx.scanTijd || ''))) ? String(ctx.scanTijd)
+            : String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
         let netto = null;
         try {
             if (window.QEClock && typeof QEClock.nettoVoorUitklok === 'function') {
@@ -1893,13 +1999,6 @@ const app = {
         // verstuurde): die krijgt er geen uren meer — een opmerking bij zijn naam, en wie op álle dagplanningen al staat,
         // kan je niet aanvinken.
         const metUren = openItems.filter((_, k) => minuten[k] > 0);
-        // v430: een werkbon die uren krijgt en foto's vraagt, moet ze al hebben (anders wordt hij niet verstuurd)
-        const zonderFotos = metUren.filter((w) => this._fotosOntbreken(w));
-        if (zonderFotos.length) {
-            await this._fotoControle(zonderFotos[0], (zonderFotos.length > 1 ? zonderFotos.length + ' werkbonnen vragen' : 'Deze werkbon vraagt') +
-                ' foto\u2019s van je werk (' + zonderFotos.map((w) => naamVan(w)).join(', ') + ').');
-            return false;
-        }
         if (typeof this.showScanLoading === 'function') { try { this.showScanLoading('Werkbonnen nakijken…'); } catch (_) {} }
         const inRobaws = await this._robawsUrenOp(metUren);
         if (typeof this.hideScanLoading === 'function') { try { this.hideScanLoading(); } catch (_) {} }
@@ -1918,73 +2017,31 @@ const app = {
         console.log('[ClockOut-check] uren verdeeld (' + this._urenTekst(netto.netMin) + ', ' + netto.entryStart + '-' + netto.entryEnd +
             ', pauze ' + netto.pauze + 'min): ' + perBon.map((p) => naamVan(p.wo) + ' ' + this._urenTekst(p.minuten)).join(' · '));
 
-        // 6. Elke werkbon met uren versturen (zoals bij één werkbon); de planning één keer verversen.
-        const gelukt = [], deels = [], mislukt = [], wachtrij = [], redenen = [];
-        const leeg = [];   // v423: niets te versturen (iedereen stond al op een werkbon van die dagplanning)
-        for (let k = 0; k < perBon.length; k++) {
-            const wo = perBon[k].wo;
-            if (!this._werkbonHeeftInhoud(wo.id)) { leeg.push(wo); continue; }
-            if (typeof this.showScanLoading === 'function') {
-                try { this.showScanLoading('Werkbonnen versturen (' + (k + 1) + ' van ' + perBon.length + ')…'); } catch (_) {}
-            }
-            this.currentWO = wo;
-            this.selectedUurcode = {
-                id: RobawsAPI.WERKUUR_ARTICLE_IDS.monteurProject,
-                name: 'Werkuur monteur - Project',
-                salePrice: 65,
-            };
-            // v251: de werkbon-datum moet VANDAAG zijn (niet de gekozen dag in de planning)
-            this.currentDate = new Date();
-            let r = null;
-            try {
-                r = await this.executeMonteurSubmitFlow({ geenHerlaad: true, stil: true });
-            } catch (e) {
-                r = { ok: false, fout: (e && e.message) || String(e) };
-            }
-            if (r && r.ok) { gelukt.push(wo); if (r.wachtrij) wachtrij.push(wo); }
-            else if (r && r.inRobaws) deels.push(wo);
-            else { mislukt.push(wo); if (r && r.fout) redenen.push(String(r.fout).slice(0, 120)); }
-        }
-        if (typeof this.hideScanLoading === 'function') {
-            try { this.hideScanLoading(); } catch (_) {}
-        }
-        try {
-            this.navigate('screenPlanning', false);
-            this.screenHistory = [];
-            this.loadPlanning();
-        } catch (_) {}
-
-        // 7. Melden.
+        // 6. v448: niets meer vanzelf versturen. De werkbonnen met uren openen na elkaar; de monteur kijkt elke werkbon na
+        //    en verstuurt hem zelf (ook de foto's en de controle op dubbele uren). Na de laatste klokt hij uit, met de
+        //    uitkloktijd van nu (ctx.eindTijd). Dagplanningen met 0 u blijven open (zoals vroeger).
+        const teVersturen = perBon.filter((p) => this._werkbonHeeftInhoud(p.wo.id)).map((p) => p.wo);
+        const leeg = perBon.filter((p) => !this._werkbonHeeftInhoud(p.wo.id)).map((p) => p.wo);   // v423: iedereen stond er al op
         const nul = openItems.filter((_, k) => !(minuten[k] > 0));
         const openTekst = nul.length
             ? (nul.length === 1 ? '1 dagplanning met 0 u blijft open' : nul.length + ' dagplanningen met 0 u blijven open')
             : '';
-        if (mislukt.length || deels.length) {
-            const regels = [];
-            if (gelukt.length) regels.push('Verstuurd: ' + gelukt.map(naamVan).join(', ') + '.');
-            if (deels.length) regels.push('In Robaws, maar de foto\'s of de bestelling gingen niet mee: ' +
-                deels.map(naamVan).join(', ') + '. NIET opnieuw versturen — meld het aan het bureel.');
-            if (mislukt.length) regels.push('NIET verstuurd: ' + mislukt.map(naamVan).join(', ') + '. De uren staan erin; verstuur ' +
-                (mislukt.length === 1 ? 'hem' : 'ze') + ' later zelf vanuit je planning.' + (redenen.length ? ' (Reden: ' + redenen[0] + ')' : ''));
-            if (wachtrij.length) regels.push('In de wachtrij (geen internet): ' + wachtrij.map(naamVan).join(', ') + ' — wordt vanzelf verstuurd.');
-            if (openTekst) regels.push(openTekst + '.');
-            if (vermeden.length) regels.push('Niet dubbel gezet (stond al op een werkbon van die dagplanning): ' + vermeden.join(', ') + '.');
-            if (leeg.length) regels.push('Niets meer te versturen voor ' + leeg.map(naamVan).join(', ') + '.');
-            await this._showMessageModal('Niet alle werkbonnen verstuurd', regels.join(' '));
-        } else if (vermeden.length) {
-            // v423: belangrijk genoeg voor een venster i.p.v. een toast
-            await this._showMessageModal('Werkbonnen verstuurd',
-                (gelukt.length ? gelukt.length + (gelukt.length === 1 ? ' werkbon' : ' werkbonnen') + ' verstuurd' : 'Geen werkbon verstuurd') +
-                (wachtrij.length ? ' (' + wachtrij.length + ' in de wachtrij: geen internet, gaat vanzelf)' : '') + '. ' +
-                'Niet dubbel gezet (stond al op een werkbon van die dagplanning): ' + vermeden.join(', ') + '.' +
-                (leeg.length ? ' Niets meer te versturen voor ' + leeg.map(naamVan).join(', ') + '.' : '') +
-                (openTekst ? ' ' + openTekst + '.' : ''));
-        } else {
-            this.toast(gelukt.length + (gelukt.length === 1 ? ' werkbon' : ' werkbonnen') + ' verstuurd'
-                + (wachtrij.length ? ' (' + wachtrij.length + ' in de wachtrij: geen internet, gaat vanzelf)' : '')
-                + (openTekst ? ' · ' + openTekst : ''));
+        const extra = (vermeden.length ? ' Niet dubbel gezet (stond al op een werkbon van die dagplanning): ' + vermeden.join(', ') + '.' : '') +
+            (leeg.length ? ' Niets meer te versturen voor ' + leeg.map(naamVan).join(', ') + '.' : '') +
+            (openTekst ? ' ' + openTekst + '.' : '');
+        if (!teVersturen.length) {
+            await this._showMessageModal('Geen werkbon te versturen', 'Je uren stonden al op een werkbon.' + extra);
+            return true;
         }
-        return true;
+        this._uitklokWachtZet(session, ctx, teVersturen);
+        await this._showMessageModal('Kijk je werkbonnen na',
+            (teVersturen.length === 1
+                ? 'Je uren staan op de werkbon van ' + naamVan(teVersturen[0]) + '.'
+                : 'Je uren staan op ' + teVersturen.length + ' werkbonnen: ' + teVersturen.map(naamVan).join(', ') + '.') +
+            ' Loop alles na en verstuur ze zelf, de ene na de andere. Na de laatste klok je vanzelf uit.' + extra);
+        await this._naarWerkbonNaOvername(teVersturen[0]);
+        ctx.doorverwezen = true;
+        return false;
     },
 
     /** v422: VOLLEDIG SCHERM (zoals het km-formulier): per openstaande dagplanning hoeveel uur ernaar gaat.
@@ -2398,12 +2455,12 @@ const app = {
                         : ''}
                 </div>
                 <p style="font-size:14px;line-height:1.45;margin-bottom:14px">
-                    Wil je de geklokte uren overnemen naar deze werkbon en automatisch versturen?
-                    Daarna word je uitgeklokt.
+                    Wil je de geklokte uren overnemen naar deze werkbon?
+                    Daarna kijk je de werkbon na en verstuur je hem zelf. Je bent uitgeklokt zodra hij verstuurd is.
                 </p>
                 <button onclick="window._klokOvResp(true)" class="btn btn-primary btn-full"
                     style="padding:14px;font-size:15px;margin-bottom:8px">
-                    ✓ Ja, overnemen + uitklokken
+                    ✓ Ja, uren overnemen
                 </button>
                 <button onclick="window._klokOvResp(false)" class="btn btn-outline btn-full"
                     style="padding:12px;font-size:14px">
@@ -2674,9 +2731,11 @@ const app = {
             screenAfwezigheid: 'Afwezigheid melden',  // v219
             screenAanvragen: 'Aanvragen',  // v278
             screenOrganisatie: 'Organisatie',  // v391
+            screenAcademy: 'Academy',  // v453
             screenReken: 'Rekenmachine',  // v408
             screenMeldingen: 'Meldingen',  // v428
             screenVrijdagmuziek: 'Vrijdagmuziekje',  // v436
+            screenParkeren: 'Parkeren',  // v455
             screenMagazijn: 'Magazijn',  // v429
             screenProjecten: 'Projecten',  // v391
             screenProjectDetail: 'Project',  // v391
@@ -2698,7 +2757,7 @@ const app = {
         // Geen back-button op hoofdschermen EN op betaalschermen (factuur is al aangemaakt, mag niet herhaald worden)
         // v391: Aanvragen is een compartiment van Organisatie — alleen wie geen hub
         // heeft (monteur/technieker) krijgt het als hoofdscherm zonder terugknop.
-        const noBackScreens = ['screenPlanning', 'screenUitgevoerd', 'screenOrganisatie', 'screenLogistiek', 'screenClock', 'screenPayment', 'screenOverschrijving'];   // v395: + Logistiek (onderbalk-tab)
+        const noBackScreens = ['screenPlanning', 'screenUitgevoerd', 'screenOrganisatie', 'screenClock', 'screenPayment', 'screenOverschrijving'];   // v395: + Logistiek (onderbalk-tab)
         // v408: de Organisatie-hub bestaat nu voor iedereen (Aanvragen + Rekenmachine), dus Aanvragen krijgt altijd een terugknop
         backBtn.classList.toggle('visible', !noBackScreens.includes(screenId));
 
@@ -2718,7 +2777,9 @@ const app = {
         // v391: Organisatie · Projecten · Toestel
         if (screenId === 'screenOrganisatie') this.loadOrganisatie();
         if (screenId === 'screenReken') this.loadReken();   // v408
+        if (screenId === 'screenAcademy') this.loadAcademy();   // v453
         if (screenId === 'screenMeldingen') this.loadMeldingen();   // v428
+        if (screenId === 'screenPlanning' && window.QEParkeren) { try { QEParkeren.knop(); QEParkeren.controleerApk(); } catch (_) {} }   // v455
         if (screenId === 'screenVrijdagmuziek') this.loadVrijdagmuziek();   // v436
         else if (this._vmzProef) this._vmzProefStop();
         if (screenId === 'screenProjecten') this.loadProjecten();
@@ -8793,7 +8854,7 @@ const app = {
                         title: 'Werkbon onvolledig weggeschreven - controleren',
                         description: 'Bij het versturen vanuit de app weigerde Robaws ' + _wbPartial.join(' en ') +
                             ' op deze werkbon. De factuurlijnen worden apart opgebouwd en kunnen dus wél volledig zijn — gelieve werkbon en factuur te vergelijken en aan te vullen.',
-                        assignedUserId: RobawsAPI.TASK_USERS.OPVOLGING,  // v222b: Vince
+                        assignedUserId: RobawsAPI.TASK_USERS.OPVOLGING,  // v222b: Vince, sinds 30 nov 2026 Levi (instelbaar)
                     });
                 } catch (e) { console.warn('[App] partial-taak mislukt:', e && e.message); }
             }
@@ -9391,7 +9452,12 @@ const app = {
             btn.innerHTML = 'Uren & materiaal versturen';
             btn.onclick = () => this._monteurVersturen();   // v423: eerst de controle op dubbele uren
         }
-        return uitslag || { ok: false, fout: 'onbekend' };
+        const uit = uitslag || { ok: false, fout: 'onbekend' };
+        // v448: hoorde deze werkbon bij "uren overnemen" bij het uitklokken? Dan de volgende openen of uitklokken.
+        if (uit.ok && !o.stil) {
+            try { await this._naVerstuurUitklok(wo); } catch (e) { console.warn('[Uitklok] na versturen faalde:', e && e.message); }
+        }
+        return uit;
     },
 
     // ========================================
@@ -11033,7 +11099,17 @@ const app = {
     // brand, chauffeur in assignedEmployeeId, datums in extravelden
     // "Laatste keuring" / "Keuring geldig tot" (DATE).
     // =========================================================
-    _isVoertuig(m) { return /\d-[A-Z]{2,3}-\d{2,3}/i.test(String(m.name || '')); },
+    // v458 (vraag Levi 8 dec 2026: "ik heb in robaws brent zijn auto toegevoegd als prive auto zodat ik een nfc tag kan toewijzen
+    // maar hij komt er niet tussen"): een voertuig = een nummerplaat in de naam OF Type "1. Bestelwagens"/"2. Personenwagens"
+    // (dezelfde regel als de klok-camionetten in RobawsAPI.getNfcTagConfig en klokVoertuigen). Zo staat ook een privéauto
+    // zonder nummerplaat (bv. "Brent Privé") bij de voertuigen en krijgt hij een klok-tag, nooit een materieel-tag.
+    _isVoertuig(m) {
+        if (!m) return false;
+        if (/\d-[A-Z]{2,3}-\d{2,3}/i.test(String(m.name || ''))) return true;
+        const t = m.extraFields && m.extraFields['Type'];
+        const typeVal = t ? String(t.stringValue ?? t.value ?? '') : '';
+        return /^(1|2)\./.test(typeVal.trim());
+    },
 
     _keuringVeld(m, naam) {
         const f = m.extraFields && m.extraFields[naam];
@@ -11052,9 +11128,11 @@ const app = {
 
     /** v395: onderbalk + open Logistiek-scherm volgens de toegangsrechten. */
     _pasNavRechtenToe() {
+        // v456: Academy en Logistiek zijn kaarten bovenaan Organisatie (niet meer in de onderbalk)
+        try { const na = document.getElementById('orgKaartAcademy'); if (na) na.style.display = this._academyMag() ? '' : 'none'; if (this.currentScreen === 'screenAcademy' && !this._academyMag()) this.navigate('screenPlanning', false); } catch (_e) {}
         try {
             const delen = RobawsAPI.mijnLogistiekDelen();
-            const nl = document.getElementById('navLogistiek');
+            const nl = document.getElementById('orgKaartLogistiek');
             if (nl) nl.style.display = delen.length ? '' : 'none';
             const LOG = { screenVoertuigen: ['voertuigen', 'mijnvoertuig'], screenGereedschap: ['gereedschap'], screenNfcTags: ['voertuigen', 'gereedschap'], screenGasflessen: ['gasflessen'], screenBudget: ['budget'], screenMagazijn: ['magazijn'], screenToestellen: ['toestellen', 'mijntoestel'] };
             if (this.currentScreen === 'screenLogistiek') {
@@ -19399,6 +19477,11 @@ const app = {
             <label style="font-size:13px;font-weight:600">${mode === 'extra' ? 'Tot' : mode === 'in2' ? 'Starttijd' : 'Tijd'}</label>
             <input type="time" id="manualClockTime" value="${defTime}"
                 style="width:100%;padding:10px 12px;border:1px solid #ddd;border-radius:8px;font-size:16px;box-sizing:border-box;margin:6px 0 14px">
+            ${mode === 'in' ? `<div style="font-size:13px;font-weight:600;margin-bottom:6px">Waar begon de dag?</div>
+            <div style="display:flex;gap:16px;margin:0 0 14px;font-size:15px">
+                <label><input type="radio" name="manualBegin" value="bureau"> Op het bureau</label>
+                <label><input type="radio" name="manualBegin" value="thuis"> Thuis</label>
+            </div>` : ''}
             <button class="btn btn-primary btn-full" onclick="app._manualClockConfirm()" style="margin-bottom:8px">
                 ${titel}
             </button>
@@ -19426,6 +19509,13 @@ const app = {
                 return;
             }
         }
+        // v451 (keuze Levi 2 dec 2026): waar begon de dag? Nodig voor de kilometers die de nachtronde in de Worker berekent
+        let beginVal = null;
+        if (ctx.mode === 'in') {
+            const gekozen = document.querySelector('input[name="manualBegin"]:checked');
+            beginVal = gekozen ? gekozen.value : null;
+            if (!beginVal) { this.toast('Kies waar de dag begon: op het bureau of thuis', true); return; }
+        }
         if (this._manualClockBusy) return;  // dubbeltik-guard
         this._manualClockBusy = true;
         try {
@@ -19435,7 +19525,7 @@ const app = {
                 : ctx.mode === 'extra' ? 'Extra blok' : 'Uitklokken';
             this.toast(label + ' van ' + a.name + '...');
             const res = (ctx.mode === 'in')
-                ? await QEClock.manualClockIn(a, timeVal, user.name || 'bureel')
+                ? await QEClock.manualClockIn(a, timeVal, user.name || 'bureel', beginVal)
                 : (ctx.mode === 'in2')
                     ? await QEClock.manualSecondClockIn(a, timeVal, user.name || 'bureel')
                     : await QEClock.manualClockOut(a, timeVal, user.name || 'bureel', vanVal);
@@ -21842,7 +21932,7 @@ const app = {
                 <div class="card" style="padding:16px">
                     <h3 style="font-size:16px;color:var(--qe-darkblue);margin-bottom:6px">Aanpassing aanvragen</h3>
                     <p style="font-size:12px;color:var(--qe-grey);margin-bottom:14px">
-                        De aanvraag wordt als taak naar Vince gestuurd. Hij past de uren handmatig aan in Robaws.
+                        De aanvraag wordt als taak naar Levi gestuurd. Hij past de uren aan in Robaws.
                     </p>
 
                     <div style="font-size:12px;font-weight:600;color:var(--qe-grey);letter-spacing:0.5px;margin-bottom:8px">WAT KLOPT ER NIET?</div>
@@ -21872,7 +21962,7 @@ const app = {
 
                     <div style="margin:12px 0 16px">
                         <label id="aanpassingOpmerkingLabel" style="font-size:13px;font-weight:500;color:var(--qe-dark);display:block;margin-bottom:4px">Toelichting (optioneel)</label>
-                        <textarea id="aanpassingOpmerking" rows="3" placeholder="Extra uitleg voor Vince..."
+                        <textarea id="aanpassingOpmerking" rows="3" placeholder="Extra uitleg voor Levi..."
                             style="width:100%;padding:10px;border:1px solid #ddd;border-radius:8px;font-size:14px;resize:vertical;box-sizing:border-box"></textarea>
                     </div>
 
@@ -26883,6 +26973,77 @@ const app = {
         return !!(u && u.role === 'bureel') && RobawsAPI.magAppTool('projecten');
     },
 
+    // ========================================
+    // v453: QE ACADEMY (ontwerp B2 van Levi, 7 dec 2026) — voorlopig alleen voor ACADEMY_TOEGANG.
+    // De module (js/academy.js) en de inhoud (js/academy-data.js, ± 300 KB) laden pas bij het eerste openen.
+    // ========================================
+    ACADEMY_TOEGANG: ['levi@qe.be'],
+    _academyMag() {
+        const email = (this.currentUser && this.currentUser.email || '').toLowerCase();
+        return this.ACADEMY_TOEGANG.indexOf(email) !== -1;
+    },
+    openAcademy() {
+        if (!this._academyMag()) return;
+        if (this.currentScreen === 'screenAcademy' && window.QEAcademy) { window.QEAcademy.zicht = null; window.QEAcademy.tab = 'vandaag'; window.QEAcademy.render(); return; }
+        this.navigate('screenAcademy');
+    },
+    async loadAcademy() {
+        const host = document.getElementById('academyHost');
+        if (!host) return;
+        if (!window.QEAcademy || !window.QEAcademyLaden || !this._academyMee) {
+            host.innerHTML = '<div class="card" style="margin:16px;text-align:center">De Academy laden…</div>';
+            try {
+                if (!window.QEAcademyData) await this._rkScript('js/academy-data.js');
+                if (!window.QEAcademyLaden) await this._rkScript('js/academy-laden.js');
+                if (!window.QEAcademy) await this._rkScript('js/academy.js');
+                // v454: de inhoud komt online van de leersite; meegeleverd = terugval, kopie op de gsm = zonder internet
+                this._academyMee = window.QEAcademyData;
+                window.QEAcademyData = window.QEAcademyLaden.kies(this._academyMee, localStorage);
+            }
+            catch (_e) { host.innerHTML = '<div class="card" style="margin:16px">De Academy kon niet laden. Controleer je verbinding en probeer opnieuw.</div>'; return; }
+        }
+        const u = this.currentUser || {};
+        const opts = {
+            emp: String(u.robawsEmployeeId || u.email || 'x'),
+            naam: u.name || u.naam || '',
+            api: (pad, o) => this._academyApi(pad, o),
+        };
+        window.QEAcademy.open(host, opts);
+        this._academyBijwerken(host, opts);
+    },
+    // v454: nieuwere inhoud van academy.mijnqe.be ophalen (zonder push). Staat de collega op Vandaag, dan meteen
+    // tonen; anders pas bij het volgende openen (niets springt weg, geen tabblad wisselt).
+    async _academyBijwerken(host, opts) {
+        if (this._academyBijBezig || !window.QEAcademyLaden) return;
+        this._academyBijBezig = true;
+        try {
+            const haal = (url) => RobawsAPI._fetchWithTimeout(url, { cache: 'no-cache' }, 20000);
+            const d = await window.QEAcademyLaden.bijwerken(window.QEAcademyData, haal, localStorage);
+            if (!d) return;
+            window.QEAcademyData = d;
+            const A = window.QEAcademy;
+            if (A && !A.zicht && A.tab === 'vandaag' && this.currentScreen === 'screenAcademy' && A.host === host) { A.data = d; A.render(); }
+        } catch (_e) { /* zonder verbinding: de vorige inhoud blijft */ }
+        finally { this._academyBijBezig = false; }
+    },
+    async _academyApi(pad, opts) {
+        const s = RobawsAPI.sessieLees();
+        const fout = (t, code) => { const e = new Error(t); e.code = code; return e; };
+        if (!s || !s.token) throw fout('Meld je opnieuw aan in de app.', 'sessie');
+        const init = { headers: { 'X-App-Sessie': s.token } };
+        if (opts && opts.body) { init.method = 'POST'; init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
+        let r;
+        try { r = await RobawsAPI._fetchWithTimeout(RobawsAPI.WORKER_AUTH_URL + '/bel-api/' + pad, init, (opts && opts.ms) || 12000); }
+        catch (_) { throw fout('Geen verbinding', 'net'); }
+        let j = null;
+        try { j = await r.json(); } catch (_) {}
+        if (r.status === 401 && j && j.sessie === false) throw fout('Meld je opnieuw aan in de app.', 'sessie');
+        if (r.status === 402 || (j && j.op === true)) throw fout('Je tegoed is op.', 'op');
+        if (r.status === 404 || r.status === 401) throw fout('Pit staat nog niet aan op de server.', 'oud');
+        if (!r.ok || !j) throw fout((j && j.error) || ('Er ging iets mis (' + r.status + ')'), 'fout');
+        return j;
+    },
+
     openOrganisatie() {
         // v408: de hub bestaat voor iedereen (Aanvragen + Rekenmachine; Projecten enkel bureel)
         this.navigate('screenOrganisatie');
@@ -26938,6 +27099,7 @@ const app = {
 
     loadOrganisatie() {
         try { this._refreshAanvraagGoedkeurCount(); } catch (_e) {}
+        try { this._pasNavRechtenToe(); } catch (_e) {}   // v456: kaarten Logistiek + Academy bovenaan
         // v408: Projecten-kaart alleen voor bureel met het recht (de hub is nu voor iedereen)
         const mag = this._orgMagProjecten();
         const kp = document.getElementById('orgKaartProjecten');
